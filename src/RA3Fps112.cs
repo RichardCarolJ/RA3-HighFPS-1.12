@@ -3,11 +3,12 @@
 //
 // Based on "RA3 High FPS" (Steam 1.13), Copyright (C) 2026 lemiqx, GPL-3.0 (see NOTICE.txt).
 // Changes by Richard Jin: port of every patch site to 1.12, in-memory launcher, on-disk installer / uninstaller
-// with backup and 4 GB flag, collision-safe vehicle sway table, 60 / 120 fps menu.
+// with backup and 4 GB flag, collision-safe vehicle sway table, 60 / 120 fps menu, camera upgrade (wider zoom range,
+// far plane that follows it, middle-drag pitch).
 //
-//   RA3-HighFPS-Installer.exe       (no arguments) menu: install 60 / 120 fps or restore the original file
-//                                    (built twice: Chinese UI, and English UI with /define:EN; "-lang en|zh" overrides)
-//   RA3Fps112.exe -install 60|120 [-game <folder>]   /   -uninstall [-game <folder>]
+//   RA3-HighFPS-Installer.exe       (no arguments) menu: install 60 / 120 fps (with or without the camera upgrade)
+//                                    or restore the original file. UI follows the Windows language; "-lang en|zh" overrides.
+//   RA3Fps112.exe -install 60|120 [-nocam] [-game <folder>]   /   -uninstall [-game <folder>]
 //   RA3Fps112.exe -fps 60  [-game "C:\Files\Red Alert 3"] [any RA3.exe arguments...]   patch in memory only
 //   RA3Fps112.exe -fps 120 -verify <path to ra3_1.12.game>      check every site offline, run nothing
 //   RA3Fps112.exe -fps 120 -dump <ra3_1.12.game> <out dir>       write the patched image for review
@@ -25,8 +26,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("RA3 1.12 High FPS")]
 [assembly: AssemblyCompany("Richard Jin")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 Richard Jin. GPL-3.0")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 class Asm {
 	public readonly uint Base;
@@ -96,6 +97,15 @@ static class Mod {
 	const uint F_PART = 0x6D1D30, F_PULSE = 0x532AC0, F_TINT = 0x529500, F_STREAM = 0x8FE130, F_SWAY = 0x532CA0;
 	const uint F_SCROLL = 0x5EC230, SCROLL_SLOT = 0xC0B338;
 	const uint SHAKE_CALL = 0x5EBC65, SHAKE_BACK = 0x5EBC0A;
+	// Camera: tactical view, its zoom-limit controller vtable (slot 0 = min height, slot 1 = max height),
+	// the camera rebuild (ECX = view), the far plane constant 1800 and the imports the pitch code uses.
+	const uint VIEWP = 0xCDB7B4, CAMCTL_VT = 0xC0A1F8, CAM_MIN_GET = 0x6D5B90, CAM_MAX_GET = 0xA2DD40;
+	const uint F_CAMUPD = 0x5EB2F0, FAR1800 = 0xC0B50C;
+	const uint IMP_GMH = 0xBC71F8, IMP_GPA = 0xBC7154, IMP_GCPID = 0xBC7250, IMP_GAKS = 0xBC75D8, IMP_GFW = 0xBC7610;
+	public static float CamMinK = 0.5f, CamMaxK = 2.0f;        // zoom range: min height x0.5, max height x2
+	public static float CamFar = 1800f * 2.0f * 1.6f;           // far plane (stock 1800)
+	public static float CamPitchPerPixel = 0.003f;              // radians per pixel of vertical middle-drag
+	public static float CamPitchMin = -0.75f, CamPitchMax = 0.6f;
 
 	static byte[] Hex(string s) { var p = s.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries); var r = new byte[p.Length]; for (int i = 0; i < p.Length; i++) r[i] = Convert.ToByte(p[i], 16); return r; }
 	static byte[] Le32(uint v) { return BitConverter.GetBytes(v); }
@@ -174,11 +184,28 @@ static class Mod {
 		c.Label("ZSM"); c.F32((float)(1 - Math.Pow(1 - glide, k)));
 		c.Label("ZMINP"); c.F32((float)(glideMin * k));
 		c.Label("ZMINN"); c.F32((float)(-glideMin * k));
+		// Camera: wider zoom range, far plane, middle-drag pitch.
+		c.Label("ZMINK"); c.F32(CamMinK);
+		c.Label("ZMAXK"); c.F32(CamMaxK);
+		c.Label("FARC"); c.F32(CamFar);
+		c.Label("PK"); c.F32(CamPitchPerPixel);
+		c.Label("PMIN"); c.F32(CamPitchMin);
+		c.Label("PMAX"); c.F32(CamPitchMax);
+		c.Label("M_DOWN"); c.D32(0);
+		c.Label("M_Y"); c.D32(0);
+		c.Label("M_PID"); c.D32(0);
+		c.Label("M_PT"); c.D32(0); c.D32(0);
+		c.Label("P_GCP"); c.D32(0);
+		c.Label("P_GWTP"); c.D32(0);
+		c.Label("S_USER32"); foreach (char ch in "user32.dll\0") c.B(ch);
+		c.Label("S_GCP"); foreach (char ch in "GetCursorPos\0") c.B(ch);
+		c.Label("S_GWTP"); foreach (char ch in "GetWindowThreadProcessId\0") c.B(ch);
 		c.Align(16, 0);
 		c.Label("CODE");
 
 		// ---- Before every render call (ESI = engine): interpolation and the per-frame clocks.
 		c.Label("ALPHA_HOOK");
+		if (On("cam")) c.CallL("CAMP");
 		c.Call(TIME);
 		c.B(0x50);
 		c.B(0x2B, 0x46, 0x6C);
@@ -254,6 +281,98 @@ static class Mod {
 		c.B(0xA3); c.A("NOW30C");
 		c.B(0x8B, 0x06);
 		c.B(0x8B, 0x90, 0x94, 0, 0, 0);
+		c.B(0xC3);
+
+		// ---- Camera zoom limits: the controller's min / max getters (vtable slots 0 and 1) scaled.
+		c.Align(16, 0xCC);
+		c.Label("ZMINW");
+		c.B(0xD9, 0x41, 0x04);                      // fld [ecx+4]
+		c.B(0xD8, 0x0D); c.A("ZMINK");              // fmul [ZMINK]
+		c.B(0xC3);
+		c.Align(16, 0xCC);
+		c.Label("ZMAXW");
+		c.B(0xD9, 0x41, 0x08);                      // fld [ecx+8]
+		c.B(0xD8, 0x0D); c.A("ZMAXK");              // fmul [ZMAXK]
+		c.B(0xC3);
+
+		// ---- Middle-button drag up / down tilts the camera (view +2C pitch offset), every drawn frame.
+		c.Align(16, 0xCC);
+		c.Label("CAMP");
+		c.B(0x60);                                  // pushad
+		c.B(0x8B, 0x35); c.D32(VIEWP);              // mov esi,[TheTacticalView]
+		c.B(0x85, 0xF6);                            // test esi,esi
+		c.JccL(0x84, "CP_DONE");
+		// Same guards as the engine's setZoom: no tilting while the camera is locked or scripted.
+		c.B(0xA1); c.D32(CLIENT);                   // mov eax,[TheGameClient]
+		c.B(0x80, 0xB8, 0xBC, 0, 0, 0, 0);          // cmp byte [eax+BC],0
+		c.J8(0x74, "CP_NOLOCK");
+		c.B(0x80, 0x7E, 0x48, 0x00);                // cmp byte [esi+48],0
+		c.JccL(0x85, "CP_UP");
+		c.Label("CP_NOLOCK");
+		foreach (int off in new[] { 0x2737, 0x418, 0x440, 0x464, 0x4B9, 0x4B8 }) {
+			c.B(0x80, 0xBE); c.D32(off); c.B(0x00);  // cmp byte [esi+off],0
+			c.JccL(0x85, "CP_UP");
+		}
+		c.B(0x83, 0xBE); c.D32(0x2594); c.B(0x00);  // cmp dword [esi+2594],0
+		c.JccL(0x85, "CP_UP");
+		c.B(0x83, 0x3D); c.A("P_GWTP"); c.B(0x00);  // cmp [P_GWTP],0
+		c.J8(0x75, "CP_HAVE");
+		c.B(0x68); c.A("S_USER32");                 // push "user32.dll"
+		c.B(0xFF, 0x15); c.D32(IMP_GMH);            // call [GetModuleHandleA]
+		c.B(0x85, 0xC0);
+		c.JccL(0x84, "CP_DONE");
+		c.B(0x8B, 0xD8);                            // mov ebx,eax
+		c.B(0x68); c.A("S_GCP"); c.B(0x53);         // push "GetCursorPos"; push ebx
+		c.B(0xFF, 0x15); c.D32(IMP_GPA);            // call [GetProcAddress]
+		c.B(0xA3); c.A("P_GCP");
+		c.B(0x68); c.A("S_GWTP"); c.B(0x53);
+		c.B(0xFF, 0x15); c.D32(IMP_GPA);
+		c.B(0xA3); c.A("P_GWTP");
+		c.Label("CP_HAVE");
+		c.B(0x83, 0x3D); c.A("P_GCP"); c.B(0x00);   // cmp [P_GCP],0
+		c.JccL(0x84, "CP_DONE");
+		c.B(0x83, 0x3D); c.A("P_GWTP"); c.B(0x00);
+		c.JccL(0x84, "CP_DONE");
+		c.B(0xFF, 0x15); c.D32(IMP_GFW);            // call [GetForegroundWindow]
+		c.B(0x85, 0xC0);
+		c.JccL(0x84, "CP_UP");
+		c.B(0x68); c.A("M_PID"); c.B(0x50);         // push &pid; push hwnd
+		c.B(0xFF, 0x15); c.A("P_GWTP");             // call [P_GWTP]
+		c.B(0xFF, 0x15); c.D32(IMP_GCPID);          // call [GetCurrentProcessId]
+		c.B(0x3B, 0x05); c.A("M_PID");              // cmp eax,[M_PID]
+		c.JccL(0x85, "CP_UP");
+		c.B(0x6A, 0x04);                            // push VK_MBUTTON
+		c.B(0xFF, 0x15); c.D32(IMP_GAKS);           // call [GetAsyncKeyState]
+		c.B(0x66, 0x85, 0xC0);                      // test ax,ax
+		c.JccL(0x89, "CP_UP");                      // jns: not held
+		c.B(0x68); c.A("M_PT");                     // push &pt
+		c.B(0xFF, 0x15); c.A("P_GCP");              // call [P_GCP]
+		c.B(0x85, 0xC0);
+		c.J8(0x74, "CP_DONE");
+		c.B(0xA1); c.A("M_PT", 4);                  // mov eax,[pt.y]
+		c.B(0x80, 0x3D); c.A("M_DOWN"); c.B(0x00);  // cmp byte [M_DOWN],0
+		c.J8(0x75, "CP_DRAG");
+		c.B(0xC6, 0x05); c.A("M_DOWN"); c.B(0x01);
+		c.B(0xA3); c.A("M_Y");
+		c.J8(0xEB, "CP_DONE");
+		c.Label("CP_DRAG");
+		c.B(0x8B, 0xC8);                            // mov ecx,eax
+		c.B(0x2B, 0x0D); c.A("M_Y");                // sub ecx,[M_Y]
+		c.J8(0x74, "CP_DONE");
+		c.B(0xA3); c.A("M_Y");
+		c.B(0xF3, 0x0F, 0x2A, 0xC1);                // cvtsi2ss xmm0,ecx
+		c.B(0xF3, 0x0F, 0x59, 0x05); c.A("PK");     // mulss xmm0,[PK]
+		c.B(0xF3, 0x0F, 0x58, 0x46, 0x2C);          // addss xmm0,[esi+2C]
+		c.B(0xF3, 0x0F, 0x5F, 0x05); c.A("PMIN");   // maxss xmm0,[PMIN]
+		c.B(0xF3, 0x0F, 0x5D, 0x05); c.A("PMAX");   // minss xmm0,[PMAX]
+		c.B(0xF3, 0x0F, 0x11, 0x46, 0x2C);          // movss [esi+2C],xmm0
+		c.B(0x8B, 0xCE);                            // mov ecx,esi
+		c.Call(F_CAMUPD);                           // rebuild the camera
+		c.J8(0xEB, "CP_DONE");
+		c.Label("CP_UP");
+		c.B(0xC6, 0x05); c.A("M_DOWN"); c.B(0x00);
+		c.Label("CP_DONE");
+		c.B(0x61);                                  // popad
 		c.B(0xC3);
 
 		// ---- Runs logic sub-frames up to EAX (ESI = engine). Sub-frame 3 raises the "new tick" flag.
@@ -739,6 +858,13 @@ static class Mod {
 		foreach (uint s in new uint[] { 0x73CF7E, 0x73CF9E, 0x73CFC0 }) Code(string.Format("laser clock (start, 0x{0:x})", s), s, "8B 01 8B 50 74 FF D2", Redirect(0xE8, c.Addr("FLOOR30"), s, 7));
 		Code("laser clock (update)", 0x70E25C, "8B 01 8B 50 74 57 8B 7E 04 FF D2", Redirect(0xE8, c.Addr("FLOOR30"), 0x70E25C, 11, 0x57, 0x8B, 0x7E, 0x04));
 		Operand("model transition step per real time", 0x8F3CE0, SEC30, c.Addr("DTSEC"));
+		if (On("cam")) {
+			if (F(rd, FAR1800) != 1800f) throw new Exception("far plane constant differs");
+			P.Add(new Patch("camera min height x" + CamMinK, "DATA", CAMCTL_VT, Le32(CAM_MIN_GET), Le32(c.Addr("ZMINW"))));
+			P.Add(new Patch("camera max height x" + CamMaxK, "DATA", CAMCTL_VT + 4, Le32(CAM_MAX_GET), Le32(c.Addr("ZMAXW"))));
+			Operand("far plane (camera)", 0x5EB347, FAR1800, c.Addr("FARC"));
+			Operand("far plane (second camera setup)", 0x912A96, FAR1800, c.Addr("FARC"));
+		}
 		// Not ported (no confident 1.12 match): toppling-object interpolation, floating text clock.
 		return P;
 	}
@@ -807,7 +933,7 @@ static class Program {
 	}
 
 	// =========================================================================================================
-	// On-disk install: the mod code goes into a new PE section (".fps60" / ".fps120"), the 104 patches are written into
+	// On-disk install: the mod code goes into a new PE section (".fps60[c]" / ".fps120[c]"), the patches are written into
 	// the file, the 4 GB (LARGE_ADDRESS_AWARE) flag is set and the PE checksum is recomputed. The original file is kept
 	// as Data\ra3_1.12.game.fps-original; uninstall puts it back.
 	const string BAK = ".fps-original";
@@ -820,6 +946,13 @@ static class Program {
 			if (n.StartsWith(".fps")) return n;
 		}
 		return null;
+	}
+	// Section name: ".fps60c" / ".fps120c" = with the camera upgrade, ".fps60" / ".fps120" = stock camera (as v1.0).
+	static string TagName(int fps, bool cam) { return ".fps" + fps + (cam ? "c" : ""); }
+	static string TagText(string tag) {
+		bool cam = tag.EndsWith("c");
+		string fps = tag.Substring(4).TrimEnd('c');
+		return fps + " fps" + (cam ? T(" + 镜头增强", " + camera upgrade") : T("（原版镜头）", " (stock camera)"));
 	}
 
 	static uint PeChecksum(byte[] b, int csOff) {
@@ -834,7 +967,8 @@ static class Program {
 		return (uint)sum + (uint)b.Length;
 	}
 
-	static byte[] BuildFile(int fps, byte[] orig, out List<Patch> patches, out byte[] sec, out uint secRaw) {
+	static byte[] BuildFile(int fps, bool cam, byte[] orig, out List<Patch> patches, out byte[] sec, out uint secRaw) {
+		if (cam) Mod.Skip.Remove("cam"); else Mod.Skip.Add("cam");
 		var img = new Image(orig);
 		int pe = BitConverter.ToInt32(orig, 0x3C), oh = pe + 24;
 		int ns = BitConverter.ToUInt16(orig, pe + 6), opt = BitConverter.ToUInt16(orig, pe + 20);
@@ -853,7 +987,7 @@ static class Program {
 		Array.Copy(orig, o, orig.Length);
 		foreach (var p in patches) Array.Copy(p.Bytes, 0, o, img.Off(p.Va), p.Bytes.Length);
 		Array.Copy(sec, 0, o, secRaw, sec.Length);
-		var name = Encoding.ASCII.GetBytes(".fps" + fps);
+		var name = Encoding.ASCII.GetBytes(TagName(fps, cam));
 		Array.Copy(name, 0, o, hdr, name.Length);
 		Asm.Put32(o, hdr + 8, (uint)sec.Length);
 		Asm.Put32(o, hdr + 12, va);
@@ -899,7 +1033,7 @@ static class Program {
 		catch (UnauthorizedAccessException) { throw new Exception(T("没有写入权限：请右键“以管理员身份运行”。", "No write access: right-click and choose \"Run as administrator\".")); }
 	}
 
-	static int Install(int fps, string gameDir) {
+	static int Install(int fps, bool cam, string gameDir) {
 		string path = Path.Combine(gameDir, @"Data\ra3_1.12.game"), bak = path + BAK;
 		Console.WriteLine(T("游戏文件: ", "Game file: ") + path);
 		EnsureNotRunning(path);
@@ -910,12 +1044,12 @@ static class Program {
 				"The game file already has the high-fps patch ({0}) but the backup {1} is missing: cannot reinstall."), tag, Path.GetFileName(bak)));
 			orig = File.ReadAllBytes(bak);
 			if (SectionTag(orig) != null) throw new Exception(T("备份文件也已被修改过，无法继续。", "The backup file is modified too: cannot continue."));
-			Console.WriteLine(string.Format(T("已安装 {0} fps，改装为 {1} fps（从备份重新生成）。", "{0} fps is installed: switching to {1} fps (rebuilt from the backup)."), tag.Substring(4), fps));
+			Console.WriteLine(string.Format(T("已安装 {0}，改装为 {1}（从备份重新生成）。", "{0} is installed: switching to {1} (rebuilt from the backup)."), TagText(tag), TagText(TagName(fps, cam))));
 		}
 		else orig = cur;
 		List<Patch> patches; byte[] sec; uint secRaw;
 		byte[] o;
-		try { o = BuildFile(fps, orig, out patches, out sec, out secRaw); }
+		try { o = BuildFile(fps, cam, orig, out patches, out sec, out secRaw); }
 		catch (Exception e) {
 			throw new Exception(T("这个游戏文件不是零售版 1.12，或者已被其它补丁改过，没有做任何修改。\n",
 				"This game file is not the retail 1.12 build, or another patch changed it. Nothing was changed.\n") + e.Message);
@@ -923,9 +1057,9 @@ static class Program {
 		if (tag == null) { File.WriteAllBytes(bak, cur); Console.WriteLine(T("原文件已备份为 ", "Original file backed up as ") + Path.GetFileName(bak)); }
 		File.WriteAllBytes(path, o);
 		VerifyFile(File.ReadAllBytes(path), patches, sec, secRaw);
-		Log(string.Format("installed fps {0} into {1} ({2} patches)", fps, path, patches.Count));
+		Log(string.Format("installed fps {0} cam {1} into {2} ({3} patches)", fps, cam, path, patches.Count));
 		Console.WriteLine();
-		Console.WriteLine(T("安装完成：{0} fps，{1} 处补丁已写入并校验，4GB 补丁已保留。", "Installed: {0} fps, {1} patches written and verified, 4 GB patch kept."), fps, patches.Count);
+		Console.WriteLine(T("安装完成：{0}，{1} 处补丁已写入并校验，4GB 补丁已保留。", "Installed: {0}, {1} patches written and verified, 4 GB patch kept."), TagText(TagName(fps, cam)), patches.Count);
 		Console.WriteLine(T("以后照常启动游戏（控制中心 / 模组 / 快捷方式）即可。要换档或卸载，再运行一次本安装器。",
 			"Start the game as usual (launcher, mods, shortcuts). Run this installer again to switch or uninstall."));
 		return 0;
@@ -943,7 +1077,7 @@ static class Program {
 		File.WriteAllBytes(path, orig);
 		File.Delete(bak);
 		Log("uninstalled " + tag + " from " + path);
-		Console.WriteLine(string.Format(T("已恢复原版游戏文件（{0} fps 已卸载）。", "Original game file restored ({0} fps uninstalled)."), tag.Substring(4)));
+		Console.WriteLine(string.Format(T("已恢复原版游戏文件（{0} 已卸载）。", "Original game file restored ({0} uninstalled)."), TagText(tag)));
 		return 0;
 	}
 
@@ -959,21 +1093,27 @@ static class Program {
 				Console.WriteLine();
 				Console.WriteLine(T("==== 红警3 1.12 高帧率补丁  作者: Richard Jin  (GPL-3.0) ====", "==== Red Alert 3 1.12 High FPS  by Richard Jin  (GPL-3.0) ===="));
 				Console.WriteLine(T("游戏目录: ", "Game folder: ") + gameDir);
-				Console.WriteLine(T("当前状态: ", "Status: ") + (tag == null ? T("未安装（原版 30 fps）", "not installed (stock 30 fps)") : string.Format(T("已安装 {0} fps", "{0} fps installed"), tag.Substring(4))));
+				Console.WriteLine(T("当前状态: ", "Status: ") + (tag == null ? T("未安装（原版 30 fps）", "not installed (stock 30 fps)") : T("已安装 ", "installed: ") + TagText(tag)));
 				Console.WriteLine();
-				Console.WriteLine(T("  1. 安装 60 fps", "  1. Install 60 fps"));
-				Console.WriteLine(T("  2. 安装 120 fps", "  2. Install 120 fps"));
+				Console.WriteLine(T("  1. 安装 60 fps + 镜头增强（推荐）", "  1. Install 60 fps + camera upgrade (recommended)"));
+				Console.WriteLine(T("  2. 安装 120 fps + 镜头增强", "  2. Install 120 fps + camera upgrade"));
 				Console.WriteLine(T("  3. 卸载（恢复原版）", "  3. Uninstall (restore the original file)"));
+				Console.WriteLine(T("  4. 安装 60 fps（原版镜头）", "  4. Install 60 fps (stock camera)"));
+				Console.WriteLine(T("  5. 安装 120 fps（原版镜头）", "  5. Install 120 fps (stock camera)"));
 				Console.WriteLine(T("  0. 退出", "  0. Exit"));
+				Console.WriteLine(T("  镜头增强：缩放范围更大、拉远不再丢画面、按住中键上下拖动调俯仰角。",
+					"  Camera upgrade: wider zoom range, nothing disappears when zoomed out, hold the middle button and drag up / down to tilt."));
 				Console.Write(T("请输入数字后按回车: ", "Type a number and press Enter: "));
 				string k = (Console.ReadLine() ?? "0").Trim();
 				Console.WriteLine();
 				try {
-					if (k == "1") rc = Install(60, gameDir);
-					else if (k == "2") rc = Install(120, gameDir);
+					if (k == "1") rc = Install(60, true, gameDir);
+					else if (k == "2") rc = Install(120, true, gameDir);
 					else if (k == "3") rc = Uninstall(gameDir);
+					else if (k == "4") rc = Install(60, false, gameDir);
+					else if (k == "5") rc = Install(120, false, gameDir);
 					else if (k == "0" || k == "") return rc;
-					else { Console.WriteLine(T("请输入 0、1、2 或 3。", "Please type 0, 1, 2 or 3.")); continue; }
+					else { Console.WriteLine(T("请输入 0 到 5 之间的数字。", "Please type a number from 0 to 5.")); continue; }
 				}
 				catch (Exception e) { rc = 1; Console.WriteLine(T("失败: ", "Failed: ") + e.Message); Log("ERROR: " + e.Message); }
 				Console.WriteLine();
@@ -988,12 +1128,8 @@ static class Program {
 		}
 	}
 
-	// UI language: the English build is compiled with /define:EN; "-lang en|zh" overrides.
-#if EN
-	static bool En = true;
-#else
-	static bool En = false;
-#endif
+	// UI language follows Windows (Chinese -> Chinese, anything else -> English); "-lang en|zh" overrides.
+	static bool En = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "zh";
 	static string T(string zh, string en) { return En ? en : zh; }
 
 	static int Main(string[] args) {
@@ -1010,6 +1146,7 @@ static class Program {
 			else if (a == "-dump" && i + 2 < args.Length) { dumpIn = args[++i]; dumpOut = args[++i]; }
 			else if (a == "-install" && i + 1 < args.Length) install = int.Parse(args[++i]);
 			else if (a == "-uninstall") uninstall = true;
+			else if (a == "-nocam") Mod.Skip.Add("cam");
 			else if (a == "-direct") direct = true;
 			else if (a == "-skip" && i + 1 < args.Length) foreach (var g in args[++i].Split(',')) { if (g.Trim().Length > 0) Mod.Skip.Add(g.Trim()); }
 			else if (a == "-selftest" && i + 1 < args.Length) { selfTest = true; direct = true; gameDir = args[++i]; }
@@ -1019,7 +1156,7 @@ static class Program {
 			if (verify != null || dumpIn != null) return Offline(fps, verify ?? dumpIn, dumpOut);
 			if (install != 0) {
 				if (install != 60 && install != 120) throw new Exception(T("只支持 60 或 120 fps", "Only 60 or 120 fps are supported"));
-				return Install(install, FindGame(gameDir));
+				return Install(install, !Mod.Skip.Contains("cam"), FindGame(gameDir));
 			}
 			if (uninstall) return Uninstall(FindGame(gameDir));
 			if (gameDir == null) gameDir = AppDomain.CurrentDomain.BaseDirectory;

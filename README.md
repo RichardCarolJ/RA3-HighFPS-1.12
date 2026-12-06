@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Unlocks the 30 fps limit of *Command & Conquer: Red Alert 3* **retail / Origin version 1.12** (`Data\ra3_1.12.game`). You can pick 60 or 120 fps, and the game keeps its normal speed.
+Unlocks the 30 fps limit of *Command & Conquer: Red Alert 3* **retail / Origin version 1.12** (`Data\ra3_1.12.game`). You can pick 60 or 120 fps, and the game keeps its normal speed. An optional **camera upgrade** gives a wider zoom range and a free tilt with the middle mouse button.
 
 Author: **Richard Jin**
 
@@ -10,42 +10,74 @@ Author: **Richard Jin**
 
 - **Normal game speed:** game logic still runs at 15 ticks per second on a real-time clock. Unit movement, animation, particles, camera, construction and UI run at the same speed as stock 30 fps.
 - **Smooth motion:** units, turrets and vehicle sway are interpolated every drawn frame.
-- **Install once:** after that, every way of starting the game uses the new frame rate (launcher / control center, mods, shortcuts).
+- **Camera upgrade (default, optional):**
+  - Zoom range doubled: you can zoom out to 2× the game's (or mod's) maximum height and in to 0.5× its minimum.
+  - Nothing disappears when zoomed out: the far clipping distance goes from 1800 to 5760, so map edges, units and effects stay visible.
+  - Hold the **middle mouse button and drag up / down** to tilt the camera, from close to level to almost straight down. Dragging left / right still rotates, and a middle click still resets the view.
+- **Install once:** after that, every way of starting the game uses the new settings (launcher / control center, mods, shortcuts).
 - **4 GB patch:** the 4 GB (LARGE_ADDRESS_AWARE) flag is set, and an existing 4 GB patch is kept.
 - **Safe install:** every patched byte is checked against the original 1.12 code first. If anything differs, nothing is written. The original file is backed up, and uninstall restores it byte for byte.
 
 ## Install
 
-1. Download the latest release and unzip it.
+1. Download `RA3-HighFPS-1.12-v1.1.zip` from the latest release and unzip it.
 2. Copy `RA3-HighFPS-Installer.exe` into your Red Alert 3 folder, where `RA3.exe` is. A subfolder of it also works.
 3. Quit the game, then double-click the installer and accept the administrator prompt.
-4. Type `1` for 60 fps or `2` for 120 fps, then press Enter.
+4. Type a number and press Enter:
 
-To switch between 60 and 120 fps, run the installer again and pick the other option. To uninstall, run it again and pick `3`.
+| Key | Action |
+|---|---|
+| `1` | 60 fps + camera upgrade (recommended) |
+| `2` | 120 fps + camera upgrade |
+| `3` | Uninstall (restore the original file) |
+| `4` | 60 fps, stock camera |
+| `5` | 120 fps, stock camera |
+| `0` | Exit |
 
-Choose a frame rate your PC can hold in big battles. The RA3 engine runs on one CPU core, so late-game frame rate depends mostly on the CPU.
+To switch to another option, run the installer again and pick it. The file is rebuilt from the backup, so you never stack patches. The installer shows English or Chinese depending on your Windows language.
 
-## Mod compatibility
+**Upgrading from v1.0:** just run the new installer and pick an option. v1.0 installs show up as "stock camera".
 
-| Mod | Status |
+Choose a frame rate your PC can hold in big battles. The RA3 engine runs on one CPU core, so late-game frame rate depends mostly on the CPU. Zooming far out puts more units on screen and costs more CPU too.
+
+## Camera controls (with the camera upgrade)
+
+| Input | Effect |
+|---|---|
+| Mouse wheel | Zoom in / out, now over a wider range |
+| Middle button + drag left / right | Rotate (unchanged) |
+| Middle button + drag up / down | Tilt the camera (new) |
+| Middle click | Reset the view (unchanged) |
+
+Tilting is ignored while the game locks the camera (cutscenes, scripted camera moves), the same way the game blocks zooming there.
+
+Because the game sets the camera angle by how far the current height is between the minimum and maximum, the default angle at a given height is a little flatter than before. Tilt to taste.
+
+## Compatibility
+
+| Item | Status |
 |---|---|
 | Remix | Tested, works |
 | Armor Rush (AR) | Tested, works |
 | Corona | **Does not work** |
+| Cheat Engine trainers for 1.12 (e.g. the "+31" trainer) | Works with the frame-rate patch (tested). Its version check and its 22 code hooks don't touch any patched place, including its "Zoom" cheat (checked in the code). |
+| Other 4 GB patchers | Fine, before or after |
+| Other frame-rate unlockers (e.g. d3d9.dll-based) | **Do not combine**, remove them first |
+| Game repair / reinstall / official patches | They overwrite the game file. Run the installer again afterwards. |
 
-Mods that start the standard 1.12 game (`ra3_1.12.game` with `-modConfig`) generally work.
+Mods that start the standard 1.12 game (`ra3_1.12.game` with `-modConfig`) generally work. The camera upgrade scales whatever zoom limits a mod sets, so each mod keeps its own proportions.
 
 ## Notes
 
-- Do not combine with other frame-rate unlockers. Remove those first.
 - Tested in single-player and replays only. Uninstall before playing online.
 - Known limits: falling trees and lamp posts are not interpolated, and floating text may run slightly fast.
 - Steam version 1.13 and Uprising are not supported.
+- The installer is not code-signed and needs administrator rights to change the game file, so some antivirus programs may warn about it. The full source is in this repository.
 
 ## What the installer changes
 
 - Backs up `Data\ra3_1.12.game` as `Data\ra3_1.12.game.fps-original`.
-- Adds a small code section (`.fps60` / `.fps120`, under 2 KB) to `ra3_1.12.game` and rewrites 104 places in the engine code.
+- Adds a small code section to `ra3_1.12.game` (`.fps60c` / `.fps120c` with the camera upgrade, `.fps60` / `.fps120` without it, about 2.4 KB) and rewrites 108 places in the engine (104 without the camera upgrade).
 - Sets the 4 GB flag and recomputes the PE checksum.
 
 ## How it works (short)
@@ -60,6 +92,12 @@ This patch:
 - **Rescales camera input:** pan, zoom and rotation are scaled by the real frame time.
 - **Keeps the exact rate:** the frame limiter carries the fraction of a millisecond, so the target rate is held exactly.
 
+Camera upgrade:
+
+- **Zoom range:** the camera controller's min / max height getters are replaced, so all engine code that reads the limits sees the scaled values.
+- **Far plane:** the fixed 1800 far clipping distance is raised to 5760.
+- **Tilt:** every drawn frame, while the middle button is held in the game window, the vertical mouse movement is added to the view's pitch offset (the same value the engine's own pitch control uses) and the camera is rebuilt.
+
 ## Building from source
 
 Requires only the .NET Framework 4 compiler that ships with Windows:
@@ -68,7 +106,7 @@ Requires only the .NET Framework 4 compiler that ships with Windows:
 build.cmd
 ```
 
-Output goes to `out\`: `RA3-HighFPS-Installer.exe` (English UI) and `RA3-HighFPS-Installer-zh.exe` (Chinese UI). Command-line options (`-install 60|120`, `-uninstall`, `-verify <file>`, `-lang en|zh`) are listed at the top of [`src/RA3Fps112.cs`](src/RA3Fps112.cs).
+Output: `out\RA3-HighFPS-Installer.exe`. Command-line options (`-install 60|120 [-nocam]`, `-uninstall`, `-verify <file>`, `-lang en|zh`) are listed at the top of [`src/RA3Fps112.cs`](src/RA3Fps112.cs).
 
 ## License
 
