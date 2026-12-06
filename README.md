@@ -21,7 +21,7 @@ Author: **Richard Jin**
 
 ## Install
 
-1. Download `RA3-HighFPS-1.12-v1.1.zip` from the latest release and unzip it.
+1. Download `RA3-HighFPS-1.12-v1.1.1.zip` from the latest release and unzip it.
 2. Copy `RA3-HighFPS-Installer.exe` into your Red Alert 3 folder, where `RA3.exe` is. A subfolder of it also works.
 3. Quit the game, then double-click the installer and accept the administrator prompt.
 4. Type a number and press Enter:
