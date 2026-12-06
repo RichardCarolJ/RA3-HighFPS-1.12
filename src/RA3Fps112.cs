@@ -26,8 +26,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("RA3 1.12 High FPS")]
 [assembly: AssemblyCompany("Richard Jin")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 Richard Jin. GPL-3.0")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 class Asm {
 	public readonly uint Base;
@@ -103,6 +103,7 @@ static class Mod {
 	const uint F_CAMUPD = 0x5EB2F0, FAR1800 = 0xC0B50C;
 	const uint IMP_GMH = 0xBC71F8, IMP_GPA = 0xBC7154, IMP_GCPID = 0xBC7250, IMP_GAKS = 0xBC75D8, IMP_GFW = 0xBC7610;
 	public static float CamMinK = 0.5f, CamMaxK = 2.0f;        // zoom range: min height x0.5, max height x2
+	public static float CamStartHeight = 260f;                  // starting height (capped by the game's / mod's own max)
 	public static float CamFar = 1800f * 2.0f * 1.6f;           // far plane (stock 1800)
 	public static float CamPitchPerPixel = 0.003f;              // radians per pixel of vertical middle-drag
 	public static float CamPitchMin = -0.75f, CamPitchMax = 0.6f;
@@ -187,6 +188,7 @@ static class Mod {
 		// Camera: wider zoom range, far plane, middle-drag pitch.
 		c.Label("ZMINK"); c.F32(CamMinK);
 		c.Label("ZMAXK"); c.F32(CamMaxK);
+		c.Label("DEFH"); c.F32(CamStartHeight);
 		c.Label("FARC"); c.F32(CamFar);
 		c.Label("PK"); c.F32(CamPitchPerPixel);
 		c.Label("PMIN"); c.F32(CamPitchMin);
@@ -293,6 +295,19 @@ static class Mod {
 		c.Label("ZMAXW");
 		c.B(0xD9, 0x41, 0x08);                      // fld [ecx+8]
 		c.B(0xD8, 0x0D); c.A("ZMAXK");              // fmul [ZMAXK]
+		c.B(0xC3);
+		// Starting height (ECX = controller): clamp(DEFH, scaled min, the game's own max) in ST0.
+		c.Align(16, 0xCC);
+		c.Label("DEFZ");
+		c.B(0xF3, 0x0F, 0x10, 0x05); c.A("DEFH");   // movss xmm0,[DEFH]
+		c.B(0xF3, 0x0F, 0x5D, 0x41, 0x08);          // minss xmm0,[ecx+8]   (unscaled max)
+		c.B(0xF3, 0x0F, 0x10, 0x49, 0x04);          // movss xmm1,[ecx+4]
+		c.B(0xF3, 0x0F, 0x59, 0x0D); c.A("ZMINK");  // mulss xmm1,[ZMINK]   (scaled min)
+		c.B(0xF3, 0x0F, 0x5F, 0xC1);                // maxss xmm0,xmm1
+		c.B(0x50);                                  // push eax
+		c.B(0xF3, 0x0F, 0x11, 0x04, 0x24);          // movss [esp],xmm0
+		c.B(0xD9, 0x04, 0x24);                      // fld dword [esp]
+		c.B(0x58);                                  // pop eax
 		c.B(0xC3);
 
 		// ---- Middle-button drag up / down tilts the camera (view +2C pitch offset), every drawn frame.
@@ -864,6 +879,10 @@ static class Mod {
 			P.Add(new Patch("camera max height x" + CamMaxK, "DATA", CAMCTL_VT + 4, Le32(CAM_MAX_GET), Le32(c.Addr("ZMAXW"))));
 			Operand("far plane (camera)", 0x5EB347, FAR1800, c.Addr("FARC"));
 			Operand("far plane (second camera setup)", 0x912A96, FAR1800, c.Addr("FARC"));
+			// Camera (re)initialisation set the height to the max; start at DEFH instead.
+			foreach (uint s in new uint[] { 0x5EC9D5, 0x5ED0C4 })
+				Code(string.Format("starting camera height {0} (0x{1:x})", CamStartHeight, s), s, "8B 07 8B 50 04 8B CF F3 0F 11 46 40 FF D2",
+					Redirect(0xE8, c.Addr("DEFZ"), s, 14, 0xF3, 0x0F, 0x11, 0x46, 0x40, 0x8B, 0xCF));
 		}
 		// Not ported (no confident 1.12 match): toppling-object interpolation, floating text clock.
 		return P;

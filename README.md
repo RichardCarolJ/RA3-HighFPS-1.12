@@ -12,6 +12,7 @@ Author: **Richard Jin**
 - **Smooth motion:** units, turrets and vehicle sway are interpolated every drawn frame.
 - **Camera upgrade (default, optional):**
   - Zoom range doubled: you can zoom out to 2× the game's (or mod's) maximum height and in to 0.5× its minimum.
+  - Comfortable starting view: a match starts at height 260 (or the game's / mod's own maximum if that is lower), not at the far end of the wider range.
   - Nothing disappears when zoomed out: the far clipping distance goes from 1800 to 5760, so map edges, units and effects stay visible.
   - Hold the **middle mouse button and drag up / down** to tilt the camera, from close to level to almost straight down. Dragging left / right still rotates, and a middle click still resets the view.
 - **Install once:** after that, every way of starting the game uses the new settings (launcher / control center, mods, shortcuts).
@@ -77,7 +78,7 @@ Mods that start the standard 1.12 game (`ra3_1.12.game` with `-modConfig`) gener
 ## What the installer changes
 
 - Backs up `Data\ra3_1.12.game` as `Data\ra3_1.12.game.fps-original`.
-- Adds a small code section to `ra3_1.12.game` (`.fps60c` / `.fps120c` with the camera upgrade, `.fps60` / `.fps120` without it, about 2.4 KB) and rewrites 108 places in the engine (104 without the camera upgrade).
+- Adds a small code section to `ra3_1.12.game` (`.fps60c` / `.fps120c` with the camera upgrade, `.fps60` / `.fps120` without it, about 2.4 KB) and rewrites 110 places in the engine (104 without the camera upgrade).
 - Sets the 4 GB flag and recomputes the PE checksum.
 
 ## How it works (short)
@@ -94,7 +95,7 @@ This patch:
 
 Camera upgrade:
 
-- **Zoom range:** the camera controller's min / max height getters are replaced, so all engine code that reads the limits sees the scaled values.
+- **Zoom range:** the camera controller's min / max height getters are replaced, so all engine code that reads the limits sees the scaled values. The two places that set the starting height (which used the maximum) use 260 instead.
 - **Far plane:** the fixed 1800 far clipping distance is raised to 5760.
 - **Tilt:** every drawn frame, while the middle button is held in the game window, the vertical mouse movement is added to the view's pitch offset (the same value the engine's own pitch control uses) and the camera is rebuilt.
 
